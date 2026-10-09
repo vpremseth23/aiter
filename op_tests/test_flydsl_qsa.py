@@ -474,6 +474,26 @@ def _query_positions(m: int, seq_len: int, device) -> torch.Tensor:
     return torch.arange(seq_len - m, seq_len, device=device, dtype=dtypes.i32)
 
 
+def _paged_gqa_live_n_sel(
+    m: int, seq_len: int, token_budget: int, compress_ratio: int
+) -> int:
+    """Widest packed prefix expand fills for this bench batch."""
+    if compress_ratio < 1 or token_budget % compress_ratio:
+        raise ValueError(
+            f"token_budget {token_budget} must be a multiple of "
+            f"compress_ratio {compress_ratio}"
+        )
+    if m < 1 or m > seq_len:
+        raise ValueError(f"m must fit in seq_len, got m={m} seq_len={seq_len}")
+    block_topk = token_budget // compress_ratio
+    widest = 0
+    for qpos in range(seq_len - m, seq_len):
+        visible = min((qpos + 1) // compress_ratio, seq_len // compress_ratio)
+        complete = min(visible, block_topk)
+        widest = max(widest, complete * compress_ratio + (qpos + 1) % compress_ratio)
+    return widest
+
+
 def _selected_width(indices: torch.Tensor) -> float:
     """Mean live selection slots per row, ignoring -1 padding."""
     return float((indices >= 0).sum().item()) / indices.shape[0]
@@ -1737,12 +1757,20 @@ def bench_qsa_flash_next_paged_gqa(
         "valid%": 100.0 * w / w_alloc,
         "cache_span_gib": _span_gib(k_cache),
     }
+    live_n_sel = _paged_gqa_live_n_sel(
+        m,
+        seq_len,
+        FLASH_NEXT_INDEXER.token_budget,
+        FLASH_NEXT_INDEXER.compress_ratio,
+    )
     for name, (fn, msg) in candidates.items():
+        kwargs = {"n_sel": live_n_sel} if fn is flydsl_qsa_paged_gqa else {}
         out, us = run_perftest(
             fn,
             *_WideRotation.wrap(rotate, *gqa_args),
             num_rotate_args=rotate,
             num_iters=_WideRotation.iters,
+            **kwargs,
         )
         err = checkAllclose(
             ref.output,
