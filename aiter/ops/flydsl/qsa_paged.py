@@ -677,6 +677,11 @@ def qsa_indexer_supported(
     return reason
 
 
+def qsa_indexer_row_bounded(rows: int, n_columns: int) -> bool:
+    """True when this shape selects with the row-bounded radix on the full width."""
+    return n_columns > _ONE_WORKGROUP_MAX_ROW_WIDTH and rows <= _DECODE_MAX_ROWS
+
+
 def qsa_indexer_selection_supported(token_topk: int, compress_ratio: int) -> str | None:
     """Why this token budget is outside the baked indexer contract, or None.
 
@@ -802,7 +807,7 @@ def _write_indexer_block_ids(
     # finishes the later radix passes from the first-pass candidates when
     # those fit in LDS. Prefill (more than 64 rows) keeps the allocation
     # width and does not read it back.
-    row_bounded = n_columns > _ONE_WORKGROUP_MAX_ROW_WIDTH and m <= _DECODE_MAX_ROWS
+    row_bounded = qsa_indexer_row_bounded(m, n_columns)
     if n_columns <= _K:
         _run_compiled(
             _emit_plan(page_size, get_warp_size(arch)),

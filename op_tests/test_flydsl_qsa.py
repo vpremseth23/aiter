@@ -1630,10 +1630,7 @@ def bench_qsa_flash_next_indexer(
     # Padded decode uses the row-bounded radix on the full width, eager
     # and captured. The graph column times replay of that same selector.
     n_columns = int(index_table.shape[1]) * int(page_size)
-    if (
-        m <= qsa_paged._DECODE_MAX_ROWS
-        and n_columns > qsa_paged._ONE_WORKGROUP_MAX_ROW_WIDTH
-    ):
+    if qsa_paged.qsa_indexer_row_bounded(m, n_columns):
         block_ids_g = torch.empty(m, idx.block_budget, dtype=dtypes.i32, device=device)
         indices_g = torch.empty(m, idx.index_width, dtype=dtypes.i32, device=device)
 
