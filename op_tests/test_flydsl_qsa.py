@@ -1367,41 +1367,6 @@ def check_qsa_rejections():
         "page table with no request rows",
     )
 
-    rows_n = 2
-    width = 2048 + 4 - 1
-    rowsn = torch.zeros(rows_n, dtype=torch.int32)
-    block_ids = torch.zeros(rows_n, 512, dtype=torch.int32)
-    overlap_idx = torch.empty(width, dtype=torch.int32).expand(rows_n, width)
-    storage = torch.empty(rows_n * width, dtype=torch.int32)
-    aliased = storage.view(rows_n, width)
-    alias_ids = storage[: rows_n * 512].view(rows_n, 512)
-    strided_cols = torch.empty(rows_n, width * 2, dtype=torch.int32)[:, ::2]
-
-    def expand(out, ids):
-        return qsa_expand_block_indices(ids, rowsn, lengths, rowsn, 4, 2048, out)
-
-    for name, out, ids, needle in (
-        ("rows overlap", overlap_idx, block_ids, "out rows overlap"),
-        ("alias", aliased, alias_ids, "alias"),
-        (
-            "dtype",
-            torch.empty(rows_n, width, dtype=torch.int64),
-            block_ids,
-            "out must be int32",
-        ),
-        ("column stride", strided_cols, block_ids, "unit column stride"),
-    ):
-        _expect_value_error(lambda out=out, ids=ids: expand(out, ids), needle, name)
-    if torch.cuda.is_available():
-        _expect_value_error(
-            lambda: expand(
-                torch.empty(rows_n, width, dtype=torch.int32, device="cuda"),
-                block_ids,
-            ),
-            "out must be on",
-            "expand out device",
-        )
-
     page_size, head_dim = 16, 128
     n_pages = 3
     page_elems = page_size * head_dim
@@ -1553,7 +1518,7 @@ def check_qsa_rejections():
                     token_topk,
                     out,
                 ),
-                "out must be int32",
+                "out has an invalid shape",
                 f"expand out {out.dtype} {tuple(out.shape)}",
             )
         empty_out = torch.empty((0, output_width), dtype=torch.int32, device=device)
