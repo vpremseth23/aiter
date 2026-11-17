@@ -647,13 +647,57 @@ struct WarpSizeValue
 // it will take the host-pass fallback path and cause a compile error.
 inline constexpr WarpSizeValue WARP_SIZE{};
 
+#if HIP_VERSION_MAJOR < 7
+// hipDeviceAttributePciChipId only exists from ROCm 7.0. Before that, take the
+// PCI device id that KFD reports for the GPU node at the same PCI location.
+static int get_pci_chip_id_from_kfd_topology(int domain, int bus, int device)
+{
+    // KFD location_id is the PCI BDF: bus << 8 | device << 3 | function.
+    const long location = (static_cast<long>(bus) << 8) | (device << 3);
+    for(int node = 0;; ++node)
+    {
+        std::ifstream props("/sys/class/kfd/kfd/topology/nodes/" + std::to_string(node) +
+                            "/properties");
+        if(!props)
+            break;
+        // Values are read as strings: some (unique_id, hive_id) overflow long.
+        std::string key, value;
+        long node_domain = -1, node_location = -1, node_device_id = 0;
+        while(props >> key >> value)
+        {
+            if(key == "domain")
+                node_domain = std::stol(value);
+            else if(key == "location_id")
+                node_location = std::stol(value);
+            else if(key == "device_id")
+                node_device_id = std::stol(value);
+        }
+        // CPU nodes report device_id 0. Older kernels do not export domain.
+        if(node_device_id != 0 && (node_location & ~7L) == location &&
+           (node_domain < 0 || node_domain == domain))
+            return static_cast<int>(node_device_id);
+    }
+    return 0;
+}
+#endif
+
 static int get_pci_chip_id()
 {
     static const int chip_id = []() {
         hipDevice_t dev;
         int id = 0;
         HIP_CALL(hipGetDevice(&dev));
+#if HIP_VERSION_MAJOR >= 7
         HIP_CALL(hipDeviceGetAttribute(&id, hipDeviceAttributePciChipId, dev));
+#else
+        int domain = 0, bus = 0, device = 0;
+        HIP_CALL(hipDeviceGetAttribute(&domain, hipDeviceAttributePciDomainID, dev));
+        HIP_CALL(hipDeviceGetAttribute(&bus, hipDeviceAttributePciBusId, dev));
+        HIP_CALL(hipDeviceGetAttribute(&device, hipDeviceAttributePciDeviceId, dev));
+        id = get_pci_chip_id_from_kfd_topology(domain, bus, device);
+        if(id == 0)
+            AITER_LOG_WARNING("pciChipId: device " << dev << " not found in the KFD topology");
+#endif
         AITER_LOG_INFO("pciChipId: 0x" << std::hex << id << std::dec
                                        << ", CU count: " << get_num_cu_func());
         return id;

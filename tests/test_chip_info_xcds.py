@@ -281,6 +281,49 @@ def test_pci_chip_id_raises_on_unknown_version(hip):
     hip.hipDeviceGetAttribute.assert_not_called()
 
 
+def _kfd_node(root, index, device_id, location_id, domain=0):
+    node = root / str(index)
+    node.mkdir()
+    (node / "properties").write_text(
+        f"device_id {device_id}\nlocation_id {location_id}\ndomain {domain}\n"
+        "unique_id 16510294274938544888\n"
+    )
+
+
+def _pci_bus_id(value):
+    def query(output, length, device):
+        output.value = value.encode()
+        return 0
+
+    return query
+
+
+@pytest.mark.parametrize("chip_id, name", [(0x74A1, "MI300"), (0x74A2, "MI308")])
+def test_pci_chip_id_reads_kfd_topology_before_rocm_7(
+    hip, monkeypatch, tmp_path, chip_id, name
+):
+    # hipDeviceAttributePciChipId does not exist before ROCm 7.0.
+    hip.archs[0] = "gfx942:sramecc+:xnack-"
+    hip.hipRuntimeGetVersion.side_effect = _hip_result(60_443_484)
+    hip.hipDeviceGetPCIBusId.side_effect = _pci_bus_id("0000:1A:00.0")
+    _kfd_node(tmp_path, 0, 0, 0)  # CPU node
+    _kfd_node(tmp_path, 1, 0x74B6, 0x0800)  # another GPU
+    _kfd_node(tmp_path, 2, chip_id, 0x1A00)
+    monkeypatch.setattr(chip_info, "_KFD_TOPOLOGY_NODES", str(tmp_path))
+    assert chip_info.get_device_name() == name
+    hip.hipDeviceGetAttribute.assert_not_called()
+
+
+def test_pci_chip_id_raises_when_kfd_topology_has_no_match(hip, monkeypatch, tmp_path):
+    hip.archs[0] = "gfx942:sramecc+:xnack-"
+    hip.hipRuntimeGetVersion.side_effect = _hip_result(60_443_484)
+    hip.hipDeviceGetPCIBusId.side_effect = _pci_bus_id("0000:1a:00.0")
+    _kfd_node(tmp_path, 0, 0x74A1, 0x1A00, domain=1)
+    monkeypatch.setattr(chip_info, "_KFD_TOPOLOGY_NODES", str(tmp_path))
+    with pytest.raises(RuntimeError, match="no node in the KFD topology"):
+        chip_info.get_device_name()
+
+
 def test_windows_library_names_search_the_rocm_home(monkeypatch, tmp_path):
     monkeypatch.setattr(hip_runtime.sys, "platform", "win32")
     (tmp_path / "bin").mkdir()

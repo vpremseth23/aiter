@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2024-2026, Advanced Micro Devices, Inc. All rights reserved.
 import functools
+import glob
 import logging
 import os
 import re
@@ -593,6 +594,43 @@ def write_lookup_header(
         f.write(lookup_end)
 
 
+_KFD_TOPOLOGY_NODES = "/sys/class/kfd/kfd/topology/nodes"
+
+
+def _pci_chip_id_from_kfd_topology(device_id):
+    """PCI device id of a device on a runtime without the PciChipId attribute
+    (ROCm < 7.0), read from the KFD node at the device's PCI location."""
+    import ctypes
+
+    bus_id = ctypes.create_string_buffer(64)
+    err = load_hip_runtime().hipDeviceGetPCIBusId(bus_id, len(bus_id), device_id)
+    if err != 0:
+        raise RuntimeError(
+            f"hipDeviceGetPCIBusId failed with error {err} for device {device_id}"
+        )
+    # "dddd:bb:dd.f"; KFD location_id is the BDF, bus << 8 | device << 3 | function.
+    domain, bus, dev_fn = bus_id.value.decode().split(":")
+    domain = int(domain, 16)
+    location = (int(bus, 16) << 8) | (int(dev_fn.split(".")[0], 16) << 3)
+
+    nodes = sorted(glob.glob(os.path.join(_KFD_TOPOLOGY_NODES, "*", "properties")))
+    for path in nodes:
+        with open(path) as f:
+            props = dict(line.split(None, 1) for line in f if line.strip())
+        chip_id = int(props.get("device_id", 0))
+        # CPU nodes report device_id 0. Older kernels do not export domain.
+        if (
+            chip_id != 0
+            and int(props.get("location_id", -1)) & ~7 == location
+            and int(props.get("domain", domain)) == domain
+        ):
+            return chip_id
+    raise RuntimeError(
+        f"Device {device_id} ({bus_id.value.decode()}) has no node in the KFD "
+        f"topology under {_KFD_TOPOLOGY_NODES}, so its PCI chip id is unknown."
+    )
+
+
 def _get_pci_chip_id(device_id=None):
     import ctypes
 
@@ -611,6 +649,8 @@ def _get_pci_chip_id(device_id=None):
             "Could not read the HIP runtime version, so the PciChipId attribute "
             f"of device {device_id} cannot be located."
         )
+    if version[:2] < (7, 0):
+        return _pci_chip_id_from_kfd_topology(device_id)
     if version[:2] < (7, 1):
         hipDeviceAttributePciChipId = 10019
     else:
